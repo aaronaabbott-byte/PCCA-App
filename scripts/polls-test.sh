@@ -74,8 +74,14 @@ SQL
 
 AUTH() { psql -h "$H" -p "$P" -U postgres -d "$DB" -tAq \
   -c "select id from auth.users where email='$1';" | tr -d '[:space:]'; }
+APPID() { psql -h "$H" -p "$P" -U postgres -d "$DB" -tAq \
+  -c "select id from public.users where email='$1';" | tr -d '[:space:]'; }
 KATE=$(AUTH kate@example.com); BEN=$(AUTH ben@example.com)
 DANA=$(AUTH dana@example.com); HEAD=$(AUTH head@example.com)
+# Ben cannot read Kate's row anymore, so the ballot test has to name her
+# id directly. The rejection has to come from the vote policy, not from
+# the lookup returning nothing.
+KATE_APP=$(APPID kate@example.com)
 
 # Kate starts a named, single-choice poll in Grade 7.
 psql -h "$H" -p "$P" -U postgres -d "$DB" -v ON_ERROR_STOP=1 -q <<'SQL'
@@ -117,7 +123,7 @@ expect_err "second option on a single-choice poll is rejected" "$BEN" \
 expect_err "non-member cannot vote" "$DANA" \
   "insert into poll_votes (poll_id, option_id, user_id) select '$POLL','$OPT1',id from public.users where email='dana@example.com';"
 expect_err "cannot vote as somebody else" "$BEN" \
-  "insert into poll_votes (poll_id, option_id, user_id) select '$POLL','$OPT2',id from public.users where email='kate@example.com';"
+  "insert into poll_votes (poll_id, option_id, user_id) values ('$POLL','$OPT2','$KATE_APP');"
 expect_eq "withdrawing your own vote works" "$BEN" "1" \
   "delete from poll_votes where poll_id='$POLL' and user_id=(select id from public.users where email='ben@example.com') returning 1;"
 expect_eq "and then you can change your mind" "$BEN" "1" \

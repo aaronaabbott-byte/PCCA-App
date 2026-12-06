@@ -17,33 +17,13 @@ export async function getCurrentUser(): Promise<AppUser | null> {
   } = await supabase.auth.getUser();
   if (!user) return null;
 
-  const { data } = await supabase
-    .from('users')
-    .select('*')
-    .eq('auth_user_id', user.id)
-    .maybeSingle();
-
-  if (data) return data as AppUser;
-
-  // First sign-in: the roster import created a row by email but has not yet
-  // seen this auth identity. Link them.
-  if (user.email) {
-    const { data: linked } = await supabase
-      .from('users')
-      .update({
-        auth_user_id: user.id,
-        accepted_at: new Date().toISOString(),
-        invite_status: 'accepted',
-      })
-      .eq('email', user.email.toLowerCase())
-      .is('auth_user_id', null)
-      .select()
-      .maybeSingle();
-
-    if (linked) return linked as AppUser;
-  }
-
-  return null;
+  // The database attaches this login to the roster row. It matches the
+  // confirmed email on the session, and it will not overwrite a row that
+  // already has a login. A direct update from the client cannot do this:
+  // families are not allowed to write auth_user_id.
+  const { data, error } = await supabase.rpc('link_my_account');
+  if (error || !data) return null;
+  return data as AppUser;
 }
 
 /** Use in any page that requires a signed-in, rostered user. */

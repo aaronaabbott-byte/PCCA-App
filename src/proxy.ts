@@ -1,7 +1,6 @@
 import { createServerClient } from '@supabase/ssr';
 import { NextResponse, type NextRequest } from 'next/server';
-
-const PUBLIC_PATHS = ['/sign-in', '/auth/callback', '/auth/complete', '/welcome', '/no-access'];
+import { isAuthPublicPath } from '@/lib/public-paths';
 
 export async function proxy(request: NextRequest) {
   let response = NextResponse.next({ request });
@@ -33,7 +32,7 @@ export async function proxy(request: NextRequest) {
   } = await supabase.auth.getUser();
 
   const { pathname } = request.nextUrl;
-  const isPublic = PUBLIC_PATHS.some((p) => pathname.startsWith(p));
+  const isPublic = isAuthPublicPath(pathname);
 
   if (!user && !isPublic) {
     const url = request.nextUrl.clone();

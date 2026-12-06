@@ -63,9 +63,8 @@ export async function search(rawQuery: string): Promise<SearchHit[]> {
       .limit(15),
 
     supabase
-      .from('users')
+      .from('staff_directory')
       .select('id, first_name, last_name, title, department, staff_division')
-      .in('role', ['teacher', 'division_lead', 'admin'])
       .or(
         `first_name.ilike.${pattern},last_name.ilike.${pattern},title.ilike.${pattern},department.ilike.${pattern}`,
       )

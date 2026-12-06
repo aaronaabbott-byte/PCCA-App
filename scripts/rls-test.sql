@@ -18,7 +18,8 @@ create schema if not exists auth;
 
 create table auth.users (
   id uuid primary key,
-  email text
+  email text,
+  email_confirmed_at timestamptz
 );
 
 -- auth.uid() reads the request-local setting the real Supabase sets from
@@ -45,8 +46,13 @@ $$;
 \ir ../supabase/migrations/0002_seed_channels.sql
 \ir ../supabase/migrations/0004_events.sql
 
+-- Supabase grants the signed-in role every column on tables in public.
+-- 0006 then takes the dangerous ones back. The grant has to come first or
+-- the test would not be exercising that revoke.
 grant usage on schema public to authenticated;
 grant select, insert, update, delete on all tables in schema public to authenticated;
+
+\ir ../supabase/migrations/0006_access.sql
 
 -- ---------------------------------------------------------------------------
 -- Fixtures: three families, one per division, plus an admin author.
@@ -372,6 +378,285 @@ begin
   end loop;
 
   set local role postgres;
+end;
+$$;
+
+\echo ''
+\echo '=== Account linking and lockdown ==='
+
+do $$
+declare
+  n int;
+  total int;
+  ok boolean;
+  linked uuid;
+  kept uuid;
+  other_token uuid;
+begin
+  -- A confirmed login attaches to the matching roster row, once.
+  -- The stored email differs in case on purpose.
+  insert into auth.users (id, email, email_confirmed_at) values
+    ('00000000-0000-0000-0000-0000000000f1', 'new.parent@test', now());
+  insert into users (id, email, first_name, last_name, role) values
+    ('11111111-0000-0000-0000-0000000000f1', 'New.Parent@test', 'Nina', 'New', 'parent');
+
+  perform set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-0000000000f1', true);
+  set local role authenticated;
+  select (link_my_account()).auth_user_id into linked;
+  set local role postgres;
+
+  if linked = '00000000-0000-0000-0000-0000000000f1' then
+    raise notice 'PASS  %  first sign-in links the roster row', rpad('New parent', 22);
+  else
+    raise exception 'FAIL  link_my_account did not attach the confirmed login (got %)', linked;
+  end if;
+
+  perform set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-0000000000f1', true);
+  set local role authenticated;
+  select (link_my_account()).id into linked;
+  set local role postgres;
+  select count(*) into n from users where lower(email) = 'new.parent@test';
+  if linked = '11111111-0000-0000-0000-0000000000f1' and n = 1 then
+    raise notice 'PASS  %  linking again keeps the same row', rpad('New parent', 22);
+  else
+    raise exception 'FAIL  a second link changed the account (id %, rows %)', linked, n;
+  end if;
+
+  -- An unconfirmed login must not attach, even when the email matches.
+  insert into auth.users (id, email, email_confirmed_at) values
+    ('00000000-0000-0000-0000-0000000000f2', 'unconfirmed.parent@test', null);
+  insert into users (id, email, first_name, last_name, role) values
+    ('11111111-0000-0000-0000-0000000000f2', 'unconfirmed.parent@test', 'Una', 'Pending', 'parent');
+
+  perform set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-0000000000f2', true);
+  set local role authenticated;
+  select (link_my_account()).id into linked;
+  set local role postgres;
+  if linked is null then
+    raise notice 'PASS  %  unconfirmed email is not linked', rpad('New parent', 22);
+  else
+    raise exception 'FAIL  an unconfirmed login was linked';
+  end if;
+
+  -- A different confirmed person cannot take over a row that is already linked.
+  insert into auth.users (id, email, email_confirmed_at) values
+    ('00000000-0000-0000-0000-0000000000f3', 'someone.else@test', now());
+
+  perform set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-0000000000f3', true);
+  set local role authenticated;
+  select (link_my_account()).id into linked;
+  set local role postgres;
+  select auth_user_id into kept from users where id = '11111111-0000-0000-0000-0000000000f1';
+  if linked is null and kept = '00000000-0000-0000-0000-0000000000f1' then
+    raise notice 'PASS  %  cannot take over a linked row', rpad('Someone else', 22);
+  else
+    raise exception 'FAIL  another login took over a linked roster row';
+  end if;
+
+  -- Grammar parent: cannot become admin, cannot edit protected fields,
+  -- and still cannot see another family's students.
+  perform set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-0000000000b1', true);
+  set local role authenticated;
+  begin
+    update users set role = 'admin'
+     where id = '11111111-0000-0000-0000-0000000000b1';
+    ok := false;
+  exception when insufficient_privilege or check_violation then
+    ok := true;
+  end;
+  set local role postgres;
+  if ok and exists (
+    select 1 from users
+     where id = '11111111-0000-0000-0000-0000000000b1' and role = 'parent'
+  ) then
+    raise notice 'PASS  %  cannot become an administrator', rpad('Grammar parent', 22);
+  else
+    raise exception 'FAIL  a parent changed their own role';
+  end if;
+
+  perform set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-0000000000b1', true);
+  set local role authenticated;
+  select count(*) into n from students;
+  set local role postgres;
+  if n = 1 then
+    raise notice 'PASS  %  still sees only their own student', rpad('Grammar parent', 22);
+  else
+    raise exception 'FAIL  after the lockdown a parent saw % students', n;
+  end if;
+
+  perform set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-0000000000b1', true);
+  set local role authenticated;
+  select count(*) into n from users where email <> 'grammar.parent@test';
+  set local role postgres;
+  if n = 0 then
+    raise notice 'PASS  %  cannot read other users'' emails', rpad('Grammar parent', 22);
+  else
+    raise notice 'FAIL  a parent read % other email rows', n;
+    raise exception 'FAIL  a parent read other users'' emails';
+  end if;
+
+  perform set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-0000000000b1', true);
+  set local role authenticated;
+  select count(*) into n from staff_directory where role = 'parent';
+  set local role postgres;
+  if n = 0 and exists (select 1 from staff_directory where email = 'admin@test') then
+    raise notice 'PASS  %  staff directory hides parents and shows staff', rpad('Grammar parent', 22);
+  else
+    raise exception 'FAIL  staff directory leaked parents or hid staff (parent rows %)', n;
+  end if;
+
+  select token into other_token
+    from calendar_feeds
+   where user_id = '11111111-0000-0000-0000-0000000000c1';
+
+  perform set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-0000000000b1', true);
+  set local role authenticated;
+  select count(*) into n from calendar_feeds;
+  set local role postgres;
+  if n = 1 then
+    raise notice 'PASS  %  sees only their own calendar link', rpad('Grammar parent', 22);
+  else
+    raise exception 'FAIL  a parent saw % calendar links, expected 1', n;
+  end if;
+
+  perform set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-0000000000b1', true);
+  set local role authenticated;
+  select count(*) into n from calendar_feeds where token = other_token;
+  set local role postgres;
+  if n = 0 then
+    raise notice 'PASS  %  cannot read another family''s calendar token', rpad('Grammar parent', 22);
+  else
+    raise exception 'FAIL  a parent read another calendar token';
+  end if;
+
+  -- Ordinary self-service still works: last seen, and muting a channel.
+  perform set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-0000000000b1', true);
+  set local role authenticated;
+  begin
+    update users set last_seen_at = now()
+     where id = '11111111-0000-0000-0000-0000000000b1';
+    update memberships m set notify = false
+      from channels c
+     where m.channel_id = c.id and c.slug = 'all-campus'
+       and m.user_id = '11111111-0000-0000-0000-0000000000b1';
+    ok := true;
+  exception when others then
+    ok := false;
+  end;
+  set local role postgres;
+  if ok then
+    raise notice 'PASS  %  can update last seen and notification preference', rpad('Grammar parent', 22);
+  else
+    raise exception 'FAIL  a parent could not update an allowed field';
+  end if;
+
+  -- Cannot grant themselves All-Campus posting, and cannot post there.
+  perform set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-0000000000b1', true);
+  set local role authenticated;
+  begin
+    update memberships m set can_post = true
+      from channels c
+     where m.channel_id = c.id and c.slug = 'all-campus'
+       and m.user_id = '11111111-0000-0000-0000-0000000000b1';
+    ok := false;
+  exception when insufficient_privilege or check_violation then
+    ok := true;
+  end;
+  set local role postgres;
+  if ok and not exists (
+    select 1 from memberships m
+    join channels c on c.id = m.channel_id
+    where m.user_id = '11111111-0000-0000-0000-0000000000b1'
+      and c.slug = 'all-campus' and m.can_post
+  ) then
+    raise notice 'PASS  %  cannot grant themselves All-Campus posting', rpad('Grammar parent', 22);
+  else
+    raise exception 'FAIL  a parent turned on All-Campus posting';
+  end if;
+
+  -- Cannot file another adult under their own family.
+  perform set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-0000000000b1', true);
+  set local role authenticated;
+  begin
+    insert into family_members values (
+      '22222222-0000-0000-0000-0000000000b1',
+      '11111111-0000-0000-0000-0000000000c1'
+    );
+    ok := false;
+  exception when insufficient_privilege or check_violation then
+    ok := true;
+  end;
+  set local role postgres;
+  if ok then
+    raise notice 'PASS  %  cannot edit family membership', rpad('Grammar parent', 22);
+  else
+    raise exception 'FAIL  a parent added someone to their family';
+  end if;
+
+  -- A grade parent may post an ordinary note, and may not mark it urgent.
+  perform set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-0000000000b1', true);
+  set local role authenticated;
+  begin
+    insert into posts (channel_id, author_id, title, body, priority, published_at)
+    select id, '11111111-0000-0000-0000-0000000000b1', 'Class note', 'body', 'normal', now()
+    from channels where slug = 'grade-2';
+    ok := true;
+  exception when others then
+    ok := false;
+  end;
+  set local role postgres;
+  if ok then
+    raise notice 'PASS  %  can post an ordinary grade note', rpad('Grammar parent', 22);
+  else
+    raise exception 'FAIL  a parent could not post in their own grade channel';
+  end if;
+
+  perform set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-0000000000b1', true);
+  set local role authenticated;
+  begin
+    insert into posts (channel_id, author_id, title, body, priority, published_at)
+    select id, '11111111-0000-0000-0000-0000000000b1', 'Fake closing', 'body', 'emergency', now()
+    from channels where slug = 'grade-2';
+    ok := false;
+  exception when insufficient_privilege or check_violation then
+    ok := true;
+  end;
+  set local role postgres;
+  if ok and not exists (select 1 from posts where title = 'Fake closing') then
+    raise notice 'PASS  %  cannot send an urgent notice', rpad('Grammar parent', 22);
+  else
+    raise exception 'FAIL  a parent created an urgent notice';
+  end if;
+
+  -- An administrator still can.
+  perform set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-0000000000a1', true);
+  set local role authenticated;
+  begin
+    insert into posts (channel_id, author_id, title, body, priority, published_at)
+    select id, '11111111-0000-0000-0000-0000000000a1', 'Real closing', 'body', 'emergency', now()
+    from channels where slug = 'all-campus';
+    ok := true;
+  exception when others then
+    ok := false;
+  end;
+  set local role postgres;
+  if ok then
+    raise notice 'PASS  %  can send an urgent notice', rpad('Administrator', 22);
+  else
+    raise exception 'FAIL  an administrator was blocked from an urgent notice';
+  end if;
+
+  -- The administrator still sees every account. Parents do not.
+  perform set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-0000000000a1', true);
+  set local role authenticated;
+  select count(*) into n from users;
+  set local role postgres;
+  select count(*) into total from users;
+  if n = total then
+    raise notice 'PASS  %  still sees every account', rpad('Administrator', 22);
+  else
+    raise exception 'FAIL  administrator saw % of % accounts', n, total;
+  end if;
 end;
 $$;
 

@@ -61,6 +61,9 @@ export async function POST(request: NextRequest) {
     try {
       // A magic link generated server-side, so the first tap from the email
       // signs them straight in. No password, no code to type.
+      // generateLink creates a confirmed auth user. Record that id on the
+      // roster row now, but only if nothing is linked yet. The first sign-in
+      // still runs link_my_account, which is what marks the invite accepted.
       const { data: link, error: linkError } =
         await admin.auth.admin.generateLink({
           type: 'magiclink',
@@ -68,22 +71,32 @@ export async function POST(request: NextRequest) {
           options: { redirectTo: `${appUrl}/auth/callback` },
         });
 
-      // A user row exists but no auth identity yet: create one, then retry.
       let signInUrl = link?.properties?.action_link;
+      let authUserId = link?.user?.id;
       if (linkError || !signInUrl) {
-        await admin.auth.admin.createUser({
+        const created = await admin.auth.admin.createUser({
           email: recipient.email,
           email_confirm: true,
         });
+        authUserId = created.data.user?.id ?? authUserId;
         const { data: retry } = await admin.auth.admin.generateLink({
           type: 'magiclink',
           email: recipient.email,
           options: { redirectTo: `${appUrl}/auth/callback` },
         });
         signInUrl = retry?.properties?.action_link;
+        authUserId = retry?.user?.id ?? authUserId;
       }
 
       if (!signInUrl) throw new Error('Could not generate a sign-in link');
+
+      if (authUserId) {
+        await admin
+          .from('users')
+          .update({ auth_user_id: authUserId })
+          .eq('id', recipient.id)
+          .is('auth_user_id', null);
+      }
 
       await resend.emails.send(
         inviteEmail({
@@ -94,10 +107,12 @@ export async function POST(request: NextRequest) {
         }) as Parameters<typeof resend.emails.send>[0],
       );
 
+      // Do not downgrade someone who already opened the link.
       await admin
         .from('users')
         .update({ invite_status: 'sent', invited_at: new Date().toISOString() })
-        .eq('id', recipient.id);
+        .eq('id', recipient.id)
+        .neq('invite_status', 'accepted');
 
       sent += 1;
     } catch (e) {

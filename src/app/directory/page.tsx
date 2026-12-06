@@ -12,7 +12,7 @@ export default async function DirectoryPage() {
   // Staff only. Parents are never listed: the family directory is a Phase 4
   // feature with opt-in consent, and students are never listed at all.
   const { data } = await supabase
-    .from('users')
+    .from('staff_directory')
     .select('id, first_name, last_name, email, title, department, staff_division, role')
     .in('role', ['teacher', 'division_lead', 'admin'])
     .order('last_name');
