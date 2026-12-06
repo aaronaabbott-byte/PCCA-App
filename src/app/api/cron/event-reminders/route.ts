@@ -1,4 +1,5 @@
 import { NextResponse, type NextRequest } from 'next/server';
+import { cronAuthorized } from '@/lib/cron-auth';
 import { createAdminClient } from '@/lib/supabase/server';
 import { recipientsForChannel, sendToUsers } from '@/lib/push';
 import { eventTime, type CalendarEvent } from '@/lib/event-types';
@@ -10,9 +11,9 @@ export const maxDuration = 300;
 /**
  * Day-before event reminders.
  *
- * Runs on a schedule (see vercel.json). Vercel signs cron requests with
- * CRON_SECRET; the check below means a stranger cannot trigger a notification
- * wave by hitting the URL.
+ * Runs on a schedule (see vercel.json). The path is outside the sign-in
+ * wall, because the scheduler has no session. CRON_SECRET is the lock, and
+ * a deploy without it refuses every call.
  *
  * Idempotent by design. `reminded_at` is stamped as each event is handled, so
  * a retry after a timeout resumes rather than notifying everyone twice. On a
@@ -20,12 +21,8 @@ export const maxDuration = 300;
  * people remember.
  */
 export async function GET(request: NextRequest) {
-  const secret = process.env.CRON_SECRET;
-  if (secret) {
-    const auth = request.headers.get('authorization');
-    if (auth !== `Bearer ${secret}`) {
-      return NextResponse.json({ error: 'Not authorized' }, { status: 401 });
-    }
+  if (!cronAuthorized(request.headers.get('authorization'))) {
+    return NextResponse.json({ error: 'Not authorized' }, { status: 401 });
   }
 
   const admin = createAdminClient();

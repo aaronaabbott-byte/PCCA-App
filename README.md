@@ -44,6 +44,14 @@ Roughly twenty minutes, most of it waiting on Supabase.
    - `supabase/migrations/0002_seed_channels.sql`
    - `supabase/migrations/0003_storage.sql`
    - `supabase/migrations/0004_events.sql`
+   - `supabase/migrations/0005_polls.sql`
+   - `supabase/migrations/0006_access.sql`
+
+   If the database already has the earlier files, run only the ones it does
+   not have yet. `0006_access.sql` is required before anyone signs in. It
+   links a confirmed login to its roster row, and it closes the account and
+   directory rules. It also moves each person's calendar link off the user
+   record into `calendar_feeds`.
 3. Go to **Project Settings → API** and copy the project URL, the `anon` key,
    and the `service_role` key.
 4. Go to **Authentication → Providers → Email** and turn **off** "Enable email
@@ -94,9 +102,15 @@ insert into users (email, first_name, last_name, role)
 values ('aaron@example.com', 'Aaron', 'Abbott', 'admin');
 ```
 
-Then go to `/sign-in`, enter that address, and follow the emailed link. For
-local development, Supabase shows the link under **Authentication → Users**
+Then go to `/sign-in`, enter that same address, and follow the emailed link.
+For local development, Supabase shows the link under **Authentication → Users**
 instead of sending it.
+
+The first confirmed sign-in links that login to the row above. You do not
+set `auth_user_id` yourself. The database does it once, and only when the
+email has been confirmed and the row does not already have a login.
+Invitations do the same thing: sending one records the new login id on that
+roster row, and the first visit marks the invitation accepted.
 
 ### 7. Deploy
 
@@ -166,15 +180,22 @@ npx tsx scripts/roster-check.ts
 
 # Calendar feed against a real iCalendar parser
 npx tsx scripts/ics-check.ts
+
+# Sign-in wall and reminder secret, no database required
+npx tsx scripts/access-check.ts
 ```
 
 `scripts/rls-test.sql` runs the real migrations against a local Postgres with
 a small stub of Supabase's auth schema, then queries as four different people
-and asserts what each one can see. Fifteen assertions cover division isolation,
+and asserts what each one can see. The assertions cover division isolation,
 a parent being unable to post to a restricted feed, drafts staying invisible,
 auto-membership joining a two-division family to both of its grade channels
 and neither of anyone else's, and the channel structure itself: three division
 feeds, thirteen grade channels, and a parent able to post in their own grade.
+They also cover the access rules in `0006_access.sql`: a confirmed login links
+once, an unconfirmed one does not, a parent cannot become an administrator,
+cannot read other families or other emails or calendar links, and cannot post
+an urgent notice or grant themselves All-Campus posting.
 
 It has been checked against a deliberately broken policy to confirm it fails
 when the membership check is removed, rather than passing regardless.
@@ -219,8 +240,9 @@ sees the entry turn to CANCELLED rather than silently vanishing from their
 phone, and the edit form says so.
 
 Day-before reminders run from `vercel.json` at 22:00 UTC, which is 5pm Central
-in daylight time. Set `CRON_SECRET` in Vercel before going live or the endpoint
-is open to anyone who guesses the URL. Reminders honor per-channel preferences
+in daylight time. Set `CRON_SECRET` in Vercel before going live. The reminder
+address is outside the sign-in wall, because the scheduler has no session,
+and it refuses to run if that secret is missing or wrong. Reminders honor per-channel preferences
 and stamp each event as they go, so a retry after a timeout resumes instead of
 notifying 400 families twice.
 

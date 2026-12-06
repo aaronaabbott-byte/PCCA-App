@@ -1,5 +1,6 @@
 import { createClient } from '@/lib/supabase/server';
 import type { Channel, Division, PostPriority } from '@/lib/types';
+import type { SupabaseClient } from '@supabase/supabase-js';
 
 export interface FeedPost {
   id: string;
@@ -14,10 +15,48 @@ export interface FeedPost {
 }
 
 const SELECT = `
-  id, title, body, hero_image_url, priority, published_at, pinned_until,
-  channel:channels!inner ( id, name, slug, division ),
-  author:users!posts_author_id_fkey ( first_name, last_name, title )
+  id, title, body, hero_image_url, priority, published_at, pinned_until, author_id,
+  channel:channels!inner ( id, name, slug, division )
 `;
+
+interface AuthorName {
+  id: string;
+  first_name: string;
+  last_name: string;
+  title: string | null;
+}
+
+/**
+ * Author names come from visible_profiles, not from users.
+ * A parent can read a co-author's name and still cannot read that parent's
+ * email or anyone's calendar link. The users table only returns their own row.
+ */
+async function loadAuthors(
+  supabase: SupabaseClient,
+  rows: unknown,
+): Promise<Map<string, AuthorName>> {
+  const map = new Map<string, AuthorName>();
+  if (!Array.isArray(rows)) return map;
+
+  const ids = [
+    ...new Set(
+      rows
+        .map((row) => (row as { author_id?: string }).author_id)
+        .filter((id): id is string => Boolean(id)),
+    ),
+  ];
+  if (ids.length === 0) return map;
+
+  const { data } = await supabase
+    .from('visible_profiles')
+    .select('id, first_name, last_name, title')
+    .in('id', ids);
+
+  for (const author of data ?? []) {
+    map.set(author.id, author as AuthorName);
+  }
+  return map;
+}
 
 /**
  * The personalized feed.
@@ -40,7 +79,7 @@ export async function getFeed(limit = 30, before?: string): Promise<FeedPost[]> 
   if (before) query = query.lt('published_at', before);
 
   const { data } = await query;
-  return normalize(data);
+  return normalize(data, await loadAuthors(supabase, data));
 }
 
 export async function getChannelFeed(
@@ -65,7 +104,10 @@ export async function getChannelFeed(
     .order('published_at', { ascending: false })
     .limit(limit);
 
-  return { channel: channel as Channel, posts: normalize(data) };
+  return {
+    channel: channel as Channel,
+    posts: normalize(data, await loadAuthors(supabase, data)),
+  };
 }
 
 /** Pinned posts float to the top until their pin expires. */
@@ -85,13 +127,13 @@ export function sortForDisplay(posts: FeedPost[]): FeedPost[] {
 }
 
 /** Supabase returns joined relations as arrays when it cannot prove cardinality. */
-function normalize(rows: unknown): FeedPost[] {
+function normalize(rows: unknown, authors: Map<string, AuthorName>): FeedPost[] {
   if (!Array.isArray(rows)) return [];
 
   return rows.map((row) => {
     const r = row as Record<string, unknown>;
     const channel = Array.isArray(r.channel) ? r.channel[0] : r.channel;
-    const author = Array.isArray(r.author) ? r.author[0] : r.author;
+    const author = authors.get(String(r.author_id ?? '')) ?? null;
 
     return {
       id: String(r.id),

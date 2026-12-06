@@ -31,11 +31,13 @@ export async function GET(
 
   const admin = createAdminClient();
 
-  const { data: user } = await admin
-    .from('users')
-    .select('id, first_name')
-    .eq('calendar_token', token)
+  const { data: feed } = await admin
+    .from('calendar_feeds')
+    .select('user_id')
+    .eq('token', token)
     .maybeSingle();
+
+  const user = feed ? { id: feed.user_id } : null;
 
   if (!user) {
     return new NextResponse('Not found', { status: 404 });

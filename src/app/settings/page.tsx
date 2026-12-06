@@ -15,7 +15,7 @@ export default async function SettingsPage() {
   const user = await requireUser();
   const supabase = await createClient();
 
-  const [{ data: memberships }, { data: me }] = await Promise.all([
+  const [{ data: memberships }, { data: feed }] = await Promise.all([
     supabase
       .from('memberships')
       .select('channel_id, notify, channels(id, name, division, sort_order)')
@@ -24,9 +24,9 @@ export default async function SettingsPage() {
       // saw each feed once per admin.
       .eq('user_id', user.id),
     supabase
-      .from('users')
-      .select('calendar_token')
-      .eq('id', user.id)
+      .from('calendar_feeds')
+      .select('token')
+      .eq('user_id', user.id)
       .maybeSingle(),
   ]);
 
@@ -58,8 +58,8 @@ export default async function SettingsPage() {
   const host = (await headers()).get('host') ?? '';
   const proto = host.startsWith('localhost') ? 'http' : 'https';
   const base = process.env.NEXT_PUBLIC_APP_URL ?? `${proto}://${host}`;
-  const calendarUrl = me?.calendar_token
-    ? `${base}/api/calendar/${me.calendar_token}`
+  const calendarUrl = feed?.token
+    ? `${base}/api/calendar/${feed.token}`
     : null;
 
   return (
