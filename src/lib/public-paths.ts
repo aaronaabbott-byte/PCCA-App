@@ -2,6 +2,8 @@ const PUBLIC_PREFIXES = [
   '/sign-in',
   '/auth/callback',
   '/auth/complete',
+  '/auth/reject',
+  '/auth/session',
   '/welcome',
   '/no-access',
 ];

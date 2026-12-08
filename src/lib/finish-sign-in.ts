@@ -1,32 +1,55 @@
 import { NextResponse } from 'next/server';
+import { lookupSession } from '@/lib/auth';
+import { safeNext, unavailablePath } from '@/lib/safe-next';
 import { createClient } from '@/lib/supabase/server';
-import { getCurrentUser } from '@/lib/auth';
 
 /**
  * Shared last step of every sign-in, whether it came from the emailed link
  * or the emailed code. Confirms the person is on the roster, records the
  * visit, and sends first-timers to the install walkthrough.
+ *
+ * A database error is not "not on the roster." The session is left in place
+ * so Try again can rerun this check.
  */
 export async function finishSignIn(origin: string, next: string) {
-  const supabase = await createClient();
+  const session = await lookupSession();
 
-  const appUser = await getCurrentUser();
-  if (!appUser) {
-    await supabase.auth.signOut();
-    return NextResponse.redirect(`${origin}/no-access`);
+  if (session.status === 'error') {
+    return redirectTo(origin, unavailablePath(next));
   }
 
-  const destination = appUser.last_seen_at ? safeNext(next) : '/welcome';
+  if (session.status === 'anonymous') {
+    return redirectTo(origin, '/sign-in?error=expired');
+  }
 
+  if (session.status === 'unrostered') {
+    const supabase = await createClient();
+    const { error } = await supabase.auth.signOut();
+    if (error) {
+      console.error('[auth] sign-out for unrostered user failed', {
+        code: error.code,
+        status: error.status,
+        message: error.message,
+      });
+    }
+    return redirectTo(origin, '/no-access');
+  }
+
+  const destination = session.user.last_seen_at ? safeNext(next) : '/welcome';
+
+  const supabase = await createClient();
   await supabase
     .from('users')
     .update({ last_seen_at: new Date().toISOString() })
-    .eq('id', appUser.id);
+    .eq('id', session.user.id);
 
-  return NextResponse.redirect(`${origin}${destination}`);
+  return redirectTo(origin, destination);
 }
 
-// Only ever redirect within the app.
-function safeNext(next: string) {
-  return next.startsWith('/') && !next.startsWith('//') ? next : '/';
+function redirectTo(origin: string, path: string) {
+  const target = new URL(path, origin);
+  if (target.origin !== new URL(origin).origin) {
+    return NextResponse.redirect(new URL('/', origin));
+  }
+  return NextResponse.redirect(target);
 }

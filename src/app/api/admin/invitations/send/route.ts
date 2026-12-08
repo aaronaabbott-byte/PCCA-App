@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { createAdminClient } from '@/lib/supabase/server';
 import { getCurrentUser } from '@/lib/auth';
 import { getResend, inviteEmail } from '@/lib/email';
+import { inviteSignInUrl } from '@/lib/invite-link';
 
 export const maxDuration = 300;
 
@@ -59,11 +60,12 @@ export async function POST(request: NextRequest) {
 
   for (const recipient of recipients) {
     try {
-      // A magic link generated server-side, so the first tap from the email
-      // signs them straight in. No password, no code to type.
-      // generateLink creates a confirmed auth user. Record that id on the
-      // roster row now, but only if nothing is linked yet. The first sign-in
-      // still runs link_my_account, which is what marks the invite accepted.
+      // A one-time link on our own callback, carrying token_hash and type.
+      // The hosted action_link often returns the session in a URL fragment,
+      // which this server never sees. generateLink creates a confirmed auth
+      // user. Record that id on the roster row now, but only if nothing is
+      // linked yet. The first sign-in still runs link_my_account, which is
+      // what marks the invite accepted.
       const { data: link, error: linkError } =
         await admin.auth.admin.generateLink({
           type: 'magiclink',
@@ -71,7 +73,7 @@ export async function POST(request: NextRequest) {
           options: { redirectTo: `${appUrl}/auth/callback` },
         });
 
-      let signInUrl = link?.properties?.action_link;
+      let signInUrl = inviteSignInUrl(appUrl, link?.properties);
       let authUserId = link?.user?.id;
       if (linkError || !signInUrl) {
         const created = await admin.auth.admin.createUser({
@@ -84,7 +86,7 @@ export async function POST(request: NextRequest) {
           email: recipient.email,
           options: { redirectTo: `${appUrl}/auth/callback` },
         });
-        signInUrl = retry?.properties?.action_link;
+        signInUrl = inviteSignInUrl(appUrl, retry?.properties);
         authUserId = retry?.user?.id ?? authUserId;
       }
 

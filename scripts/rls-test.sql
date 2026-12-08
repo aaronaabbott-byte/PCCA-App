@@ -53,6 +53,7 @@ grant usage on schema public to authenticated;
 grant select, insert, update, delete on all tables in schema public to authenticated;
 
 \ir ../supabase/migrations/0006_access.sql
+\ir ../supabase/migrations/0007_revoke_calendar_feed_execute.sql
 
 -- ---------------------------------------------------------------------------
 -- Fixtures: three families, one per division, plus an admin author.
