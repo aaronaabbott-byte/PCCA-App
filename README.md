@@ -46,18 +46,42 @@ Roughly twenty minutes, most of it waiting on Supabase.
    - `supabase/migrations/0004_events.sql`
    - `supabase/migrations/0005_polls.sql`
    - `supabase/migrations/0006_access.sql`
+   - `supabase/migrations/0007_revoke_calendar_feed_execute.sql`
 
    If the database already has the earlier files, run only the ones it does
    not have yet. `0006_access.sql` is required before anyone signs in. It
    links a confirmed login to its roster row, and it closes the account and
    directory rules. It also moves each person's calendar link off the user
-   record into `calendar_feeds`.
+   record into `calendar_feeds`. `0007` only revokes direct execution of the
+   calendar-feed trigger function. It does not change roster data or who can
+   sign in.
 3. Go to **Project Settings → API** and copy the project URL, the `anon` key,
    and the `service_role` key.
 4. Go to **Authentication → Providers → Email** and turn **off** "Enable email
    signups". Accounts come from the roster import, not from self-signup.
-5. Under **Authentication → URL Configuration**, set the Site URL to your app
-   address and add `<your-app>/auth/callback` to the redirect allow list.
+   One-time codes may be 6 to 8 digits. Production sends 8. The sign-in form
+   accepts that whole range.
+5. Under **Authentication → URL Configuration**, set the Site URL to the same
+   address as `NEXT_PUBLIC_APP_URL` (the origin only, no path). Add every
+   redirect the app uses to the allow list:
+   - `<your-app>/auth/callback`
+   - `http://localhost:3000/auth/callback` while developing locally
+
+   Invitation links and the code email both return to `/auth/callback`. If
+   that URL is missing from the allow list, Supabase drops the redirect and
+   the link looks incomplete.
+6. Under **Authentication → Email Templates → Magic Link**, the template must
+   include `{{ .Token }}` as well as the confirmation link. That variable is
+   the one-time code the sign-in page asks for. A template that only has
+   `{{ .ConfirmationURL }}` still sends a link, but the home-screen app on an
+   iPhone cannot use it, because iOS opens the link in Safari. The production
+   template already includes `{{ .Token }}` (the emails show the code). Keep
+   it if you edit the template.
+
+   ```html
+   <p>Your sign-in code is {{ .Token }}</p>
+   <p><a href="{{ .ConfirmationURL }}">Or open this link</a></p>
+   ```
 
 ### 2. Resend
 
